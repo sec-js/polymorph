@@ -1,0 +1,68 @@
+# GCP IAM bindings for VulnScan Portal
+# Apply with:  gcloud projects set-iam-policy PROJECT_ID iam_bindings.yaml
+
+bindings:
+  # ---- Service accounts (runtime) ------------------------------------------
+  - role: roles/run.invoker
+    members:
+      - serviceAccount:vuln-scan-api@PROJECT_ID.iam.gserviceaccount.com
+
+  - role: roles/run.developer
+    members:
+      - serviceAccount:vuln-scan-api@PROJECT_ID.iam.gserviceaccount.com
+
+  - role: roles/secretmanager.secretAccessor
+    members:
+      - serviceAccount:vuln-scan-api@PROJECT_ID.iam.gserviceaccount.com
+      - serviceAccount:vuln-scan-worker@PROJECT_ID.iam.gserviceaccount.com
+
+  - role: roles/cloudsql.client
+    members:
+      - serviceAccount:vuln-scan-api@PROJECT_ID.iam.gserviceaccount.com
+      - serviceAccount:vuln-scan-worker@PROJECT_ID.iam.gserviceaccount.com
+
+  # ---- Human user roles (managed by iam_sync service) ---------------------
+  # These map to the RBAC roles in the UI.
+
+  # Admin: full portal access + IAM management
+  - role: projects/PROJECT_ID/roles/vulnScanAdmin
+    members: []   # populated dynamically by iam_sync
+
+  # Scanner: create + view scans
+  - role: projects/PROJECT_ID/roles/vulnScanScanner
+    members: []
+
+  # Viewer: read-only
+  - role: projects/PROJECT_ID/roles/vulnScanViewer
+    members: []
+
+---
+# Custom role definitions (apply via gcloud iam roles create)
+customRoles:
+  vulnScanAdmin:
+    title: VulnScan Admin
+    description: Full administrative access to the VulnScan Portal
+    stage: GA
+    includedPermissions:
+      - run.services.get
+      - run.services.list
+      - run.routes.invoke
+      - secretmanager.versions.access
+      - iam.serviceAccounts.actAs
+      - cloudscheduler.jobs.run
+
+  vulnScanScanner:
+    title: VulnScan Scanner
+    description: Can create and view vulnerability scans
+    stage: GA
+    includedPermissions:
+      - run.routes.invoke
+      - run.services.get
+
+  vulnScanViewer:
+    title: VulnScan Viewer
+    description: Read-only access to scan results
+    stage: GA
+    includedPermissions:
+      - run.routes.invoke
+      - run.services.get

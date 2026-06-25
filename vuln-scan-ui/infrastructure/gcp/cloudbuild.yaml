@@ -1,0 +1,109 @@
+# Cloud Build pipeline: build → push → deploy to Cloud Run (API) + Cloud Run Jobs (worker)
+steps:
+
+  # ---- Backend image --------------------------------------------------------
+  - name: 'gcr.io/cloud-builders/docker'
+    id: build-backend
+    args:
+      - build
+      - -t
+      - '$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/api:$COMMIT_SHA'
+      - -t
+      - '$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/api:latest'
+      - -f
+      - vuln-scan-ui/backend/Dockerfile
+      - vuln-scan-ui/backend
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: push-backend
+    waitFor: [build-backend]
+    args:
+      - push
+      - --all-tags
+      - '$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/api'
+
+  # ---- Frontend image -------------------------------------------------------
+  - name: 'gcr.io/cloud-builders/docker'
+    id: build-frontend
+    args:
+      - build
+      - -t
+      - '$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/frontend:$COMMIT_SHA'
+      - -t
+      - '$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/frontend:latest'
+      - -f
+      - vuln-scan-ui/frontend/Dockerfile
+      - vuln-scan-ui/frontend
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: push-frontend
+    waitFor: [build-frontend]
+    args:
+      - push
+      - --all-tags
+      - '$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/frontend'
+
+  # ---- Deploy API to Cloud Run Service -------------------------------------
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: deploy-api
+    waitFor: [push-backend]
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - vuln-scan-api
+      - --image=$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/api:$COMMIT_SHA
+      - --region=$_REGION
+      - --platform=managed
+      - --no-allow-unauthenticated
+      - --service-account=vuln-scan-api@$PROJECT_ID.iam.gserviceaccount.com
+      - --set-env-vars=ENVIRONMENT=$_ENV,HOSTING_BACKEND=cloud_run,GCP_PROJECT_ID=$PROJECT_ID,GCP_REGION=$_REGION
+      - --set-secrets=SECRET_KEY=vuln-scan-secret-key:latest,DATABASE_URL=vuln-scan-db-url:latest
+      - --min-instances=0
+      - --max-instances=10
+      - --memory=512Mi
+
+  # ---- Deploy Worker as Cloud Run Job --------------------------------------
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: deploy-worker
+    waitFor: [push-backend]
+    entrypoint: gcloud
+    args:
+      - run
+      - jobs
+      - update
+      - vuln-scan-worker
+      - --image=$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/api:$COMMIT_SHA
+      - --region=$_REGION
+      - --service-account=vuln-scan-worker@$PROJECT_ID.iam.gserviceaccount.com
+      - --set-env-vars=HOSTING_BACKEND=cloud_run,GCP_PROJECT_ID=$PROJECT_ID
+      - --set-secrets=SECRET_KEY=vuln-scan-secret-key:latest,DATABASE_URL=vuln-scan-db-url:latest
+      - --memory=2Gi
+      - --cpu=2
+      - --max-retries=2
+      - --task-timeout=1800s
+
+  # ---- Deploy Frontend to Cloud Run Service --------------------------------
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: deploy-frontend
+    waitFor: [push-frontend]
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - vuln-scan-frontend
+      - --image=$_REGION-docker.pkg.dev/$PROJECT_ID/vuln-scan/frontend:$COMMIT_SHA
+      - --region=$_REGION
+      - --platform=managed
+      - --no-allow-unauthenticated
+      - --service-account=vuln-scan-frontend@$PROJECT_ID.iam.gserviceaccount.com
+      - --min-instances=0
+      - --max-instances=5
+      - --memory=256Mi
+
+substitutions:
+  _REGION: us-central1
+  _ENV: production
+
+options:
+  logging: CLOUD_LOGGING_ONLY
