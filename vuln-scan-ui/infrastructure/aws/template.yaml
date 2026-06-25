@@ -1,0 +1,163 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: VulnScan Portal — API + Worker on AWS Lambda + API Gateway
+
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 512
+    Timeout: 30
+    Architectures: [arm64]
+    Environment:
+      Variables:
+        ENVIRONMENT:        !Ref Environment
+        SECRET_KEY:         !Sub '{{resolve:secretsmanager:${SecretsName}:SecretString:secret_key}}'
+        DATABASE_URL:       !Sub '{{resolve:secretsmanager:${SecretsName}:SecretString:database_url}}'
+        REDIS_URL:          !Sub '{{resolve:secretsmanager:${SecretsName}:SecretString:redis_url}}'
+        HOSTING_BACKEND:    lambda
+        AWS_SCAN_QUEUE_URL: !Ref ScanQueue
+        AWS_RESULTS_BUCKET: !Ref ResultsBucket
+        IAM_SYNC_ENABLED:   'true'
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [development, staging, production]
+    Default: production
+  SecretsName:
+    Type: String
+    Default: vuln-scan/secrets
+
+# ---------------------------------------------------------------------------
+# API Lambda (FastAPI via Mangum adapter)
+# ---------------------------------------------------------------------------
+Resources:
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'vuln-scan-api-${Environment}'
+      Handler: lambda_handler.handler
+      CodeUri: ../../backend/
+      Policies:
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ScanQueue.QueueName
+        - S3ReadPolicy:
+            BucketName: !Ref ResultsBucket
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretsName}*'
+        - !Ref IamSyncPolicy
+      Events:
+        ApiGW:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub 'vuln-scan-${Environment}'
+      Auth:
+        DefaultAuthorizer: NONE
+      CorsConfiguration:
+        AllowOrigins:
+          - !If [IsProd, 'https://vuln-scan.internal.example.com', '*']
+        AllowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS']
+        AllowHeaders: ['Authorization', 'Content-Type']
+        MaxAge: 300
+
+# ---------------------------------------------------------------------------
+# Scan Worker Lambda (triggered by SQS)
+# ---------------------------------------------------------------------------
+  ScanWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'vuln-scan-worker-${Environment}'
+      Handler: worker_handler.handler
+      CodeUri: ../../backend/
+      Timeout: 900
+      MemorySize: 2048
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt ScanQueue.QueueName
+        - S3CrudPolicy:
+            BucketName: !Ref ResultsBucket
+      Events:
+        SQSTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ScanQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes: [ReportBatchItemFailures]
+
+# ---------------------------------------------------------------------------
+# SQS Queue (FIFO for ordered processing)
+# ---------------------------------------------------------------------------
+  ScanQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'vuln-scan-jobs-${Environment}.fifo'
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      VisibilityTimeout: 960
+      MessageRetentionPeriod: 86400
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ScanDLQ.Arn
+        maxReceiveCount: 3
+
+  ScanDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'vuln-scan-dlq-${Environment}.fifo'
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      MessageRetentionPeriod: 1209600
+
+# ---------------------------------------------------------------------------
+# S3 — scan results storage
+# ---------------------------------------------------------------------------
+  ResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'vuln-scan-results-${AWS::AccountId}-${Environment}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+# ---------------------------------------------------------------------------
+# IAM managed policy for role sync
+# ---------------------------------------------------------------------------
+  IamSyncPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub 'VulnScanIAMSync-${Environment}'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - iam:AddUserToGroup
+              - iam:RemoveUserFromGroup
+              - iam:GetGroup
+              - iam:ListGroupsForUser
+            Resource:
+              - !Sub 'arn:aws:iam::${AWS::AccountId}:group/vuln-scan-*'
+              - !Sub 'arn:aws:iam::${AWS::AccountId}:user/*'
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, production]
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  ScanQueueUrl:
+    Value: !Ref ScanQueue
+  ResultsBucketName:
+    Value: !Ref ResultsBucket

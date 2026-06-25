@@ -1,0 +1,87 @@
+{
+  "Comment": "IAM group definitions for VulnScan Portal RBAC. Groups are created once; the iam_sync service manages membership.",
+  "Groups": [
+    {
+      "GroupName": "vuln-scan-admin",
+      "Description": "Full admin access to VulnScan Portal — manage users, roles, settings",
+      "ManagedPolicies": [
+        "arn:aws:iam::ACCOUNT_ID:policy/VulnScanAdminPolicy"
+      ]
+    },
+    {
+      "GroupName": "vuln-scan-scanner",
+      "Description": "Create and view vulnerability scans",
+      "ManagedPolicies": [
+        "arn:aws:iam::ACCOUNT_ID:policy/VulnScanScannerPolicy"
+      ]
+    },
+    {
+      "GroupName": "vuln-scan-viewer",
+      "Description": "Read-only access to scan results",
+      "ManagedPolicies": [
+        "arn:aws:iam::ACCOUNT_ID:policy/VulnScanViewerPolicy"
+      ]
+    }
+  ],
+  "Policies": {
+    "VulnScanAdminPolicy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": ["execute-api:Invoke"],
+          "Resource": "arn:aws:execute-api:*:ACCOUNT_ID:*/*/vuln-scan-admin/*"
+        },
+        {
+          "Effect": "Allow",
+          "Action": [
+            "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"
+          ],
+          "Resource": [
+            "arn:aws:s3:::vuln-scan-results-ACCOUNT_ID-*",
+            "arn:aws:s3:::vuln-scan-results-ACCOUNT_ID-*/*"
+          ]
+        }
+      ]
+    },
+    "VulnScanScannerPolicy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": ["execute-api:Invoke"],
+          "Resource": [
+            "arn:aws:execute-api:*:ACCOUNT_ID:*/GET/api/v1/scans*",
+            "arn:aws:execute-api:*:ACCOUNT_ID:*/POST/api/v1/scans"
+          ]
+        },
+        {
+          "Effect": "Allow",
+          "Action": ["s3:GetObject", "s3:ListBucket"],
+          "Resource": [
+            "arn:aws:s3:::vuln-scan-results-ACCOUNT_ID-*",
+            "arn:aws:s3:::vuln-scan-results-ACCOUNT_ID-*/*"
+          ]
+        }
+      ]
+    },
+    "VulnScanViewerPolicy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": ["execute-api:Invoke"],
+          "Resource": [
+            "arn:aws:execute-api:*:ACCOUNT_ID:*/GET/api/v1/scans*",
+            "arn:aws:execute-api:*:ACCOUNT_ID:*/GET/api/v1/auth/me"
+          ]
+        },
+        {
+          "Effect": "Allow",
+          "Action": ["s3:GetObject"],
+          "Resource": "arn:aws:s3:::vuln-scan-results-ACCOUNT_ID-*/*"
+        }
+      ]
+    }
+  }
+}
